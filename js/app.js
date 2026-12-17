@@ -4389,6 +4389,7 @@
         toile.width = Math.round(img.width * ratio);
         toile.height = Math.round(img.height * ratio);
         toile.getContext('2d').drawImage(img, 0, 0, toile.width, toile.height);
+        if (window.FondPhoto) FondPhoto.appliquer(toile);
         const url = toile.toDataURL('image/jpeg', 0.78);
         const champCache = document.querySelector('#modalBody [name=photo]');
         if (champCache) champCache.value = url;
