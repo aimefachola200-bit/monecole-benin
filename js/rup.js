@@ -1,0 +1,387 @@
+/* République du Bénin — MEMP — Espace du RUP (responsable d'unité pédagogique)
+   Chaîne : école → UP → CS → DDEMP.
+   • Membres de l'UP : remplis automatiquement depuis le personnel enseignant et les directeurs des écoles de l'UP
+     (fonction, école de provenance) ;
+   • séances d'animation pédagogique : date, thème, type, prévue / exécutée, présents ;
+   • feuille d'émargement imprimable (séance, ou liste vierge) ;
+   • participation : taux par séance et par enseignant, taux d'exécution des activités de l'UP.
+   Données : data.rupSeances (sauvegardées et synchronisées comme les autres collections).
+   Conception : Maître Aimé FACHOLA — Tél. +229 01 96 51 03 33 */
+(function (global) {
+  'use strict';
+  const A = () => global.AppBridge;
+  const D = () => A().data;
+  const esc = (t) => A().echapper(t == null ? '' : String(t));
+  const TYPES = ['Animation pédagogique', 'Leçon modèle', 'Atelier', 'Évaluation / épreuves', 'Autre'];
+  const fr = (a, b) => a.localeCompare(b, 'fr', { sensitivity: 'base' });
+  const pct = (n, d) => (d ? Math.round((1000 * n) / d) / 10 : null);
+  const fpct = (v) => (v === null || v === undefined ? '—' : String(v).replace('.', ',') + ' %');
+  const etat = { up: '', onglet: 'membres', annee: '', per: '', cours: '' };
+
+  const modeEcole = () => !!(global.Config && global.Config.estEcole && global.Config.estEcole());
+  const actif = (p) => (global.Carriere && global.Carriere.estActif ? global.Carriere.estActif(p) : true);
+  const annee = () => etat.annee || A().anneeActive();
+
+  function listeUP() {
+    const noms = (D().unites || []).map(u => u.nom).filter(Boolean);
+    (D().ecoles || []).forEach(e => { if (e.unite_ped && noms.indexOf(e.unite_ped) < 0) noms.push(e.unite_ped); });
+    return noms.sort(fr);
+  }
+  function ficheUP(nom) { return (D().unites || []).filter(u => u.nom === nom)[0] || { nom }; }
+  function ecolesDe(up) { return (D().ecoles || []).filter(e => e.unite_ped === up).sort((a, b) => fr(a.nom || '', b.nom || '')); }
+
+  /** Membres de l'UP : enseignants et directeurs en activité des écoles de l'UP (rien à saisir). */
+  function membres(up) {
+    const ec = ecolesDe(up), ids = {};
+    ec.forEach(e => { ids[e.id] = e; });
+    const u = ficheUP(up);
+    const norm = (t) => String(t || '').normalize('NFKD').replace(/[̀-ͯ]/g, '').toUpperCase().replace(/[^A-Z]+/g, ' ').trim();
+    const l = (D().personnel || []).filter(p => ids[p.ecoleId] && (p.categorie || 'Enseignant') === 'Enseignant' && actif(p))
+      .map(p => {
+        const role = norm(p.nom + ' ' + (p.prenoms || '')) === norm(u.rup) && u.rup ? 'RUP'
+          : (u.corup && norm(p.nom + ' ' + (p.prenoms || '')) === norm(u.corup) ? 'co-RUP' : '');
+        return { id: p.id, nom: [p.nom, p.prenoms].filter(Boolean).join(' '), fonction: p.fonction || 'Enseignant', ecole: ids[p.ecoleId].nom || '', tel: p.telephone || '', role };
+      });
+    l.sort((a, b) => fr(a.ecole, b.ecole) || fr(a.nom, b.nom));
+    return l;
+  }
+
+  /** Statut d'un membre à une séance : « present », « absent_motive », « absent_sans » (feuille d'émargement, sinon liste des présents). */
+  function statutDe(s, mid) {
+    if (s.emargement) { const r = s.emargement.filter(x => x.pid === mid)[0]; return r ? r.statut : 'absent_sans'; }
+    return (s.presents || []).indexOf(mid) >= 0 ? 'present' : 'absent_sans';
+  }
+  const seances = (up) => (D().rupSeances || []).filter(s => s.up === up && s.annee === annee()).sort((a, b) => String(a.date || '').localeCompare(String(b.date || '')));
+
+  /** Statistiques de l'UP : exécution des activités, participation par séance et par membre. */
+  function stats(up) {
+    const M = membres(up), S = seances(up);
+    const exec = S.filter(s => s.executee), prev = S.filter(s => s.prevue);
+    const parMembre = M.map(m => {
+      const pr = exec.filter(s => statutDe(s, m.id) === 'present').length;
+      const am = exec.filter(s => statutDe(s, m.id) === 'absent_motive').length;
+      return Object.assign({}, m, { presences: pr, abs_motivees: am, abs_sans: exec.length - pr - am, taux: pct(pr, exec.length) });
+    });
+    const parSeance = S.map(s => {
+      const n = M.filter(m => statutDe(s, m.id) === 'present').length;
+      return Object.assign({}, s, { nb: n, taux: s.executee ? pct(n, M.length) : null });
+    });
+    const tauxExec = prev.length ? pct(prev.filter(s => s.executee).length, prev.length) : null;
+    const tp = parSeance.filter(s => s.executee && s.taux !== null);
+    const tauxPart = tp.length ? Math.round((10 * tp.reduce((t, s) => t + s.taux, 0)) / tp.length) / 10 : null;
+    return { M, S, exec: exec.length, prev: prev.length, tauxExec, tauxPart, parMembre, parSeance };
+  }
+
+  function entete() {
+    try { return A().enteteDocument({}); } catch (e) { return '<h3 style="text-align:center">RÉPUBLIQUE DU BÉNIN</h3>'; }
+  }
+  function imprimer(titre, corps) {
+    A().openModal(titre, '<div id="rup-doc" style="padding:8px">' + entete() + corps + '</div><div class="text-center mt-15"><button class="btn btn-primary" onclick="window.print()">\uE008 Imprimer</button></div>');
+  }
+  const fd = (d) => { try { return A().formatDate(d); } catch (e) { return d || ''; } };
+
+  /* ------------------------------------------------------------------ page */
+  function page() {
+    const el = document.getElementById('rup'); if (!el) return;
+    const ups = listeUP();
+    if (modeEcole()) { const e = A().ecoleDuPoste && A().ecoleDuPoste(); if (e && e.unite_ped) etat.up = e.unite_ped; }
+    if (!etat.up || ups.indexOf(etat.up) < 0) etat.up = ups[0] || '';
+    const u = ficheUP(etat.up), st = etat.up ? stats(etat.up) : null;
+    const onglets = [['membres', 'Membres de l’UP'], ['seances', 'Animation pédagogique'], ['emargement', 'Émargement'], ['participation', 'Participation'], ['syntheses', 'Synthèses des évaluations']];
+    let h = '<div class="page-header"><h2>Espace du RUP — unité pédagogique</h2></div>';
+    h += '<div class="card"><div class="form-row">'
+      + '<div class="form-group"><label>Unité pédagogique</label><select onchange="Rup.choisirUP(this.value)"' + (modeEcole() ? ' disabled' : '') + '>'
+      + ups.map(n => '<option' + (n === etat.up ? ' selected' : '') + '>' + esc(n) + '</option>').join('') + '</select></div>'
+      + '<div class="form-group"><label>Année scolaire</label><input readonly value="' + esc(annee()) + '"></div></div>';
+    if (!etat.up) { el.innerHTML = h + '<p>Aucune unité pédagogique enregistrée. Créez-les dans « Répertoires ».</p></div>'; return; }
+    h += '<p><b>RUP :</b> ' + esc(u.rup || 'non renseigné') + (u.contact_rup ? ' (' + esc(u.contact_rup) + ')' : '') + ' &nbsp; <b>co-RUP :</b> ' + esc(u.corup || 'non renseigné')
+      + ' &nbsp; <b>Écoles :</b> ' + ecolesDe(etat.up).length + ' &nbsp; <b>Membres :</b> ' + st.M.length + '</p></div>';
+    h += '<div class="tabs">' + onglets.map(o => '<div class="tab' + (o[0] === etat.onglet ? ' active' : '') + '" onclick="Rup.onglet(\'' + o[0] + '\')">' + o[1] + '</div>').join('') + '</div>';
+    h += '<div class="card">' + corps(st) + '</div>';
+    el.innerHTML = h;
+  }
+
+  function corps(st) {
+    if (etat.onglet === 'membres') return vueMembres(st);
+    if (etat.onglet === 'seances') return vueSeances(st);
+    if (etat.onglet === 'emargement') return vueEmargement(st);
+    if (etat.onglet === 'syntheses') return vueSyntheses();
+    return vueParticipation(st);
+  }
+
+  function tableMembres(M, avecTaux) {
+    return '<table class="liste-classe"><thead><tr><th>N°</th><th>Nom et prénoms</th><th>Fonction</th><th>École de provenance</th><th>Téléphone</th>'
+      + (avecTaux ? '<th>Présences</th><th>Abs. motivées</th><th>Abs. sans motif</th><th>Participation</th>' : '') + '</tr></thead><tbody>'
+      + M.map((m, i) => '<tr><td>' + (i + 1) + '</td><td>' + esc(m.nom) + (m.role ? ' <b>(' + m.role + ')</b>' : '') + '</td><td>' + esc(m.fonction) + '</td><td>' + esc(m.ecole) + '</td><td>' + esc(m.tel) + '</td>'
+        + (avecTaux ? '<td>' + m.presences + '</td><td>' + m.abs_motivees + '</td><td>' + m.abs_sans + '</td><td>' + fpct(m.taux) + '</td>' : '') + '</tr>').join('')
+      + '</tbody></table>';
+  }
+
+  function vueMembres(st) {
+    return '<p class="ped-aide">Liste remplie automatiquement à partir du personnel enseignant et des directeurs en activité des écoles de l’UP.</p>'
+      + '<div class="actions"><button class="btn btn-primary" onclick="Rup.imprimerMembres()">\uE008 Liste des membres (imprimer)</button></div>'
+      + (st.M.length ? tableMembres(st.M) : '<p>Aucun membre : rattachez les écoles à cette UP (fiche de l’école, « Unité pédagogique ») et enregistrez leur personnel.</p>');
+  }
+
+  function vueSeances(st) {
+    return '<div class="actions"><button class="btn btn-success" onclick="Rup.formSeance()">+ Nouvelle séance</button></div>'
+      + (st.S.length ? '<table class="liste-classe"><thead><tr><th>Date</th><th>Thème</th><th>Type</th><th>Prévue</th><th>Exécutée</th><th>Présents</th><th>Participation</th><th></th></tr></thead><tbody>'
+        + st.parSeance.map(s => '<tr><td>' + esc(fd(s.date)) + '</td><td>' + esc(s.theme) + '</td><td>' + esc(s.type) + '</td><td>' + (s.prevue ? 'oui' : 'non') + '</td><td>' + (s.executee ? 'oui' : 'non') + '</td>'
+          + '<td>' + s.nb + ' / ' + st.M.length + '</td><td>' + fpct(s.taux) + '</td>'
+          + '<td><button class="btn btn-primary" onclick="Rup.emarger(\'' + s.id + '\')">Émarger</button> <button class="btn btn-secondary" onclick="Rup.formSeance(\'' + s.id + '\')">Modifier</button> <button class="btn btn-danger" onclick="Rup.supprimerSeance(\'' + s.id + '\')">Supprimer</button></td></tr>').join('')
+        + '</tbody></table>' : '<p>Aucune séance enregistrée pour cette année.</p>');
+  }
+
+  function vueEmargement(st) {
+    return '<p class="ped-aide">Feuille remplie automatiquement avec les membres de l’UP : modifiable (ajout, retrait), avec signature sur écran (tablette, téléphone), absents avec ou sans motif et observations du RUP. Elle sert au calcul de la participation de chaque enseignant.</p>'
+      + '<div class="actions"><button class="btn btn-primary" onclick="Rup.imprimerEmargement(\'\')">\uE008 Feuille vierge</button></div>'
+      + (st.S.length ? '<ul>' + st.S.map(s => '<li>' + esc(fd(s.date)) + ' — ' + esc(s.theme) + (s.emargement ? ' <i>(feuille remplie)</i>' : '') + ' <button class="btn btn-success" onclick="Rup.emarger(\'' + s.id + '\')">Émarger / signer</button>'
+        + ' <button class="btn btn-secondary" onclick="Rup.imprimerEmargement(\'' + s.id + '\')">Imprimer</button></li>').join('') + '</ul>' : '<p>Créez d’abord une séance (onglet « Animation pédagogique »).</p>');
+  }
+
+  function vueParticipation(st) {
+    return '<div class="grille" style="display:flex;gap:12px;flex-wrap:wrap;margin-bottom:10px">'
+      + [['Activités prévues', st.prev], ['Activités exécutées', st.exec], ['Taux d’exécution', fpct(st.tauxExec)], ['Participation moyenne', fpct(st.tauxPart)]]
+        .map(k => '<div class="card" style="min-width:150px"><div>' + k[0] + '</div><b style="font-size:22px">' + k[1] + '</b></div>').join('') + '</div>'
+      + '<div class="actions"><button class="btn btn-primary" onclick="Rup.imprimerParticipation()">\uE008 Bilan de participation (imprimer)</button></div>'
+      + (st.M.length ? tableMembres(st.parMembre, true) : '<p>Aucun membre.</p>');
+  }
+
+
+  /* ------------------------------------------------------------------ synthèses des évaluations de l'UP (canevas CS / DDEMP) */
+  const FAM = { comm_orale: 'francais', dictee: 'francais', expression_ecrite: 'francais', comprehension: 'francais', maths: 'maths' };
+  const periodes = () => (global.Evaluations ? global.Evaluations.PERIODES : []);
+  const cleP = (p) => p.type + '-' + p.numero;
+  const sx = (a) => (a.sexe === 'F' ? 'F' : 'G');
+  const tri = () => ({ G: 0, F: 0, T: 0 });
+  const add = (o, a) => { o[sx(a)]++; o.T++; };
+  const tx = (n, d) => (d ? Math.round(1000 * n / d) / 10 : null);
+  const T3 = (o) => ({ G: tx(o.a.G, o.c.G), F: tx(o.a.F, o.c.F), T: tx(o.a.T, o.c.T) });
+
+  /** Calcule la synthèse de l'UP pour une période (« SOMMATIVE-1 »…) et un cours (« » = tous), à partir des notes des apprenants. */
+  function calculSynthese(up, cle, cours) {
+    const EV = global.Evaluations, ecoles = ecolesDe(up).map(e => e.id);
+    const appr = (D().apprenants || []).filter(a => ecoles.indexOf(a.ecoleId) >= 0 && (!cours || a.cours === cours));
+    const notes = {}; (D().notes || []).filter(n => n.periode === cle && n.annee === annee()).forEach(n => { notes[n.apprenantId] = n; });
+    const parMat = EV.MATIERES.map(m => {
+      const ins = tri(), comp = tri(), att = tri();
+      appr.forEach(a => {
+        add(ins, a); const f = notes[a.id]; if (!f) return;
+        const v = parseFloat(String(f[m.cle] === undefined ? '' : f[m.cle]).replace(',', '.'));
+        if (isNaN(v)) return;
+        add(comp, a); if (v >= EV.SEUIL_MATIERE) add(att, a);
+      });
+      const part = { G: comp.G - att.G, F: comp.F - att.F, T: comp.T - att.T }, taux = T3({ a: att, c: comp });
+      return { cle: m.cle, lib: m.libelle, abr: m.abrege, ins, comp, part, att, taux, fam: FAM[m.cle] || '', renforcer: comp.T > 0 && taux.T < 50 };
+    }).filter(r => r.comp.T > 0);
+    const parCours = EV.COURS.map(c => {
+      const ins = tri(), comp = tri(), att = tri();
+      (D().apprenants || []).filter(a => ecoles.indexOf(a.ecoleId) >= 0 && a.cours === c).forEach(a => {
+        add(ins, a); const f = notes[a.id]; if (!f) return;
+        const r = EV.resultat(f); if (!r.aCompose) return; add(comp, a); if (r.admis) add(att, a);
+      });
+      return { cours: c, ins, comp, att, taux: T3({ a: att, c: comp }) };
+    });
+    const tot = { cours: 'TOTAL', ins: tri(), comp: tri(), att: tri() };
+    parCours.forEach(r => ['G', 'F', 'T'].forEach(k => { tot.ins[k] += r.ins[k]; tot.comp[k] += r.comp[k]; tot.att[k] += r.att[k]; })); tot.taux = T3({ a: tot.att, c: tot.comp });
+    return { parMat, parCours, tot, nb: appr.length };
+  }
+
+  /** Analyse et actions envisagées, remplies selon les performances (modifiables ensuite). */
+  function analyseAuto(sy) {
+    const out = { analyse: [], actions: [] };
+    const m = sy.parMat.filter(r => r.taux.T !== null);
+    if (!m.length) return { analyse: 'Aucune note saisie pour cette évaluation dans les écoles de l’UP.', actions: '' };
+    const g = sy.tot.taux, bas = m.slice().sort((a, b) => a.taux.T - b.taux.T), haut = bas[bas.length - 1], faible = bas[0];
+    if (g.T !== null) out.analyse.push('Taux global de réussite : ' + fpct(g.T) + ' (garçons ' + fpct(g.G) + ', filles ' + fpct(g.F) + ').');
+    out.analyse.push('Discipline la mieux réussie : ' + haut.lib + ' (' + fpct(haut.taux.T) + ') ; la plus faible : ' + faible.lib + ' (' + fpct(faible.taux.T) + ').');
+    m.filter(r => r.renforcer).forEach(r => out.actions.push('Renforcer les capacités des apprenants en ' + r.lib + ' (' + fpct(r.taux.T) + ') : remédiation, exercices d’entraînement et suivi des élèves en difficulté.'));
+    const cons = m.filter(r => !r.renforcer && r.taux.T < 60);
+    if (cons.length) out.actions.push('Consolider les acquis en ' + cons.map(r => r.lib + ' (' + fpct(r.taux.T) + ')').join(', ') + '.');
+    m.filter(r => r.taux.G !== null && r.taux.F !== null && Math.abs(r.taux.G - r.taux.F) >= 10).forEach(r => {
+      const bas_ = r.taux.F < r.taux.G ? 'filles' : 'garçons';
+      out.analyse.push('Écart entre les sexes en ' + r.lib + ' : garçons ' + fpct(r.taux.G) + ', filles ' + fpct(r.taux.F) + '.');
+      out.actions.push('Réduire l’écart de réussite en ' + r.lib + ' : encourager les ' + bas_ + ' et varier les méthodes.');
+    });
+    return { analyse: out.analyse.join('\n'), actions: out.actions.join('\n') };
+  }
+  const cleSynth = () => 'rupSynth|' + etat.up + '|' + annee() + '|' + (etat.per || '') + '|' + (etat.cours || '');
+  function lireSynth() { return ((D().reglages || []).filter(r => r.id === cleSynth())[0] || {}).valeur || null; }
+
+  function vueSyntheses() {
+    const P = periodes(); if (!P.length) return '<p>Module des évaluations indisponible : rechargez l’application.</p>';
+    if (!etat.per) etat.per = cleP(P.filter(p => p.type === 'SOMMATIVE')[0] || P[0]);
+    const sy = calculSynthese(etat.up, etat.per, etat.cours), auto = analyseAuto(sy), sv = lireSynth() || {};
+    const opt = (v, l, sel) => '<option value="' + esc(v) + '"' + (sel ? ' selected' : '') + '>' + esc(l) + '</option>';
+    return '<p class="ped-aide">Les tableaux se remplissent seuls à partir des notes saisies dans les écoles de l’UP. « À renforcer », l’analyse et les actions sont proposés selon les résultats : vous pouvez les modifier.</p>'
+      + '<div class="form-row"><div class="form-group"><label>Évaluation</label><select onchange="Rup.choisirPer(this.value)">' + P.map(p => opt(cleP(p), global.Evaluations.libellePeriode(p), cleP(p) === etat.per)).join('') + '</select></div>'
+      + '<div class="form-group"><label>Cours</label><select onchange="Rup.choisirCours(this.value)">' + opt('', 'Tous les cours', !etat.cours) + global.Evaluations.COURS.map(c => opt(c, c, c === etat.cours)).join('') + '</select></div></div>'
+      + (sy.nb ? tableSynth(sy)
+        + '<div class="form-group"><label>Analyse (modifiable)</label><textarea id="rup-an" rows="4">' + esc(sv.analyse !== undefined ? sv.analyse : auto.analyse) + '</textarea></div>'
+        + '<div class="form-group"><label>Actions envisagées (modifiable)</label><textarea id="rup-ac" rows="4">' + esc(sv.actions !== undefined ? sv.actions : auto.actions) + '</textarea></div>'
+        + '<div class="actions"><button class="btn btn-primary" onclick="Rup.enregistrerSynth()">Enregistrer</button> <button class="btn btn-secondary" onclick="Rup.resetSynth()">Régénérer l’analyse</button> <button class="btn btn-secondary" onclick="Rup.imprimerSynth()">\uE008 Imprimer le canevas</button></div>'
+        : '<p>Aucun apprenant enregistré dans les écoles de cette UP.</p>');
+  }
+  const g3 = (o) => '<td>' + o.G + '</td><td>' + o.F + '</td><td>' + o.T + '</td>';
+  const p3 = (o) => '<td>' + fpct(o.G) + '</td><td>' + fpct(o.F) + '</td><td>' + fpct(o.T) + '</td>';
+  function tableSynth(sy) {
+    return '<h4>Résultats par épreuve</h4><div style="overflow:auto"><table class="liste-classe"><thead><tr><th rowspan="2">Épreuves</th><th colspan="3">Inscrits</th><th colspan="3">Ont composé</th><th colspan="3">Maîtrise partielle / seuil non atteint</th><th colspan="3">Seuil atteint</th><th colspan="3">% de réussite</th><th colspan="2">À renforcer</th></tr>'
+      + '<tr>' + '<th>G</th><th>F</th><th>T</th>'.repeat(5) + '<th>Maths</th><th>Français</th></tr></thead><tbody>'
+      + sy.parMat.map(r => '<tr><td>' + esc(r.lib) + '</td>' + g3(r.ins) + g3(r.comp) + g3(r.part) + g3(r.att) + p3(r.taux) + '<td>' + (r.renforcer && r.fam === 'maths' ? 'X' : '') + '</td><td>' + (r.renforcer && r.fam === 'francais' ? 'X' : '') + '</td></tr>').join('')
+      + '</tbody></table></div><h4>Résultats globaux par cours</h4><div style="overflow:auto"><table class="liste-classe"><thead><tr><th rowspan="2">Cours</th><th colspan="3">Inscrits</th><th colspan="3">Ont composé</th><th colspan="3">Ont atteint le seuil</th><th colspan="3">% de réussite</th></tr><tr>' + '<th>G</th><th>F</th><th>T</th>'.repeat(4) + '</tr></thead><tbody>'
+      + sy.parCours.concat([sy.tot]).map(r => '<tr' + (r.cours === 'TOTAL' ? ' style="font-weight:700"' : '') + '><td>' + r.cours + '</td>' + g3(r.ins) + g3(r.comp) + g3(r.att) + p3(r.taux) + '</tr>').join('') + '</tbody></table></div>';
+  }
+  function majSynth(reinit) {
+    const sy = calculSynthese(etat.up, etat.per, etat.cours), auto = analyseAuto(sy);
+    D().reglages = D().reglages || []; const k = cleSynth();
+    D().reglages = D().reglages.filter(r => r.id !== k);
+    if (!reinit) D().reglages.push({ id: k, valeur: { analyse: (document.getElementById('rup-an') || {}).value, actions: (document.getElementById('rup-ac') || {}).value } });
+    A().saveData(); page(); return auto;
+  }
+  function imprimerSynth() {
+    const sy = calculSynthese(etat.up, etat.per, etat.cours), auto = analyseAuto(sy), sv = lireSynth() || {}, u = ficheUP(etat.up);
+    const lib = global.Evaluations.libellePeriode(periodes().filter(p => cleP(p) === etat.per)[0] || periodes()[0]);
+    const nl = (t) => esc(t || '').replace(/\n/g, '<br>');
+    imprimer('Synthèse — ' + etat.up,
+      '<h3 style="text-align:center;color:#006633">SYNTHÈSE DE L’ÉVALUATION — ' + esc(lib) + '</h3><p style="text-align:center">Unité pédagogique « ' + esc(etat.up) + ' » — Cours : ' + esc(etat.cours || 'tous') + ' — Année scolaire ' + esc(annee()) + '</p>'
+      + tableSynth(sy) + '<h4>Analyse</h4><p>' + nl(sv.analyse !== undefined ? sv.analyse : auto.analyse) + '</p><h4>Actions envisagées</h4><p>' + nl(sv.actions !== undefined ? sv.actions : auto.actions) + '</p>'
+      + '<p style="margin-top:24px;text-align:right">Le RUP : ' + esc(u.rup || '') + '</p>');
+  }
+
+  /* ------------------------------------------------------------------ formulaires et actions */
+  function formSeance(id) {
+    const st = stats(etat.up);
+    const s = id ? (D().rupSeances || []).filter(x => x.id === id)[0] || {} : { presents: st.M.map(m => m.id), prevue: true };
+    const pres = s.presents || [];
+    A().openModal(id ? 'Modifier la séance' : 'Nouvelle séance d’animation pédagogique',
+      '<div class="form-row"><div class="form-group"><label>Date</label><input type="date" id="rup-date" value="' + esc(s.date || '') + '"></div>'
+      + '<div class="form-group"><label>Type</label><select id="rup-type">' + TYPES.map(t => '<option' + (t === (s.type || TYPES[0]) ? ' selected' : '') + '>' + t + '</option>').join('') + '</select></div></div>'
+      + '<div class="form-group"><label>Thème</label><input id="rup-theme" value="' + esc(s.theme || '') + '"></div>'
+      + '<div class="form-group"><label>Lieu (école d’accueil)</label><select id="rup-lieu"><option value="">—</option>' + ecolesDe(etat.up).map(e => '<option' + (e.nom === s.lieu ? ' selected' : '') + '>' + esc(e.nom) + '</option>').join('') + '</select></div>'
+      + '<div class="form-row"><label><input type="checkbox" id="rup-prevue"' + (s.prevue ? ' checked' : '') + '> Prévue au calendrier</label> '
+      + '<label><input type="checkbox" id="rup-exec"' + (s.executee ? ' checked' : '') + '> Exécutée</label></div>'
+      + '<div class="form-group"><label>Présents</label><div style="max-height:240px;overflow:auto;border:1px solid #cbd5e1;padding:6px">'
+      + st.M.map(m => '<label style="display:block"><input type="checkbox" class="rup-pres" value="' + esc(m.id) + '"' + (pres.indexOf(m.id) >= 0 ? ' checked' : '') + '> ' + esc(m.nom) + ' — ' + esc(m.ecole) + '</label>').join('') + '</div></div>'
+      + '<div class="form-group"><label>Observations</label><textarea id="rup-obs" rows="3">' + esc(s.observations || '') + '</textarea></div>'
+      + '<div class="actions"><button class="btn btn-primary" onclick="Rup.enregistrerSeance(\'' + (id || '') + '\')">Enregistrer</button> <button class="btn btn-secondary" onclick="closeModal()">Annuler</button></div>');
+  }
+
+  function enregistrerSeance(id) {
+    const v = (k) => document.getElementById(k);
+    const d = { up: etat.up, annee: annee(), date: v('rup-date').value, type: v('rup-type').value, theme: v('rup-theme').value.trim(), lieu: v('rup-lieu').value,
+      prevue: v('rup-prevue').checked, executee: v('rup-exec').checked, observations: v('rup-obs').value.trim(),
+      presents: [].slice.call(document.querySelectorAll('.rup-pres:checked')).map(x => x.value) };
+    if (!d.date && !d.theme) { alert('Indiquez au moins la date ou le thème.'); return; }
+    D().rupSeances = D().rupSeances || [];
+    const ex = id ? D().rupSeances.filter(x => x.id === id)[0] : null;
+    if (ex && ex.emargement) delete d.presents;   // la feuille d'émargement fait foi
+    if (ex) Object.assign(ex, d); else D().rupSeances.push(Object.assign({ id: A().uid() }, d));
+    A().saveData(); A().closeModal(); page();
+  }
+  function supprimerSeance(id) {
+    if (!confirm('Supprimer cette séance ?')) return;
+    D().rupSeances = (D().rupSeances || []).filter(x => x.id !== id); A().saveData(); page();
+  }
+
+  function imprimerMembres() {
+    const st = stats(etat.up), u = ficheUP(etat.up);
+    imprimer('Membres de l’UP — ' + etat.up, '<h3 style="text-align:center;color:#006633">LISTE DES MEMBRES DE L’UNITÉ PÉDAGOGIQUE « ' + esc(etat.up) + ' »</h3><p>Année scolaire ' + esc(annee()) + ' — RUP : ' + esc(u.rup || '') + ' — co-RUP : ' + esc(u.corup || '') + '</p>' + tableMembres(st.M));
+  }
+  const STATUTS = { present: 'Présent(e)', absent_motive: 'Absent(e) avec motif', absent_sans: 'Absent(e) sans motif' };
+  let E = null;   // feuille en cours d'édition
+
+  function lignesDe(s, M) {
+    if (s.emargement) return s.emargement.map(r => Object.assign({}, r));
+    return M.map(m => ({ pid: m.id, nom: m.nom, fonction: m.fonction, ecole: m.ecole, statut: (s.presents || []).indexOf(m.id) >= 0 ? 'present' : 'absent_sans', motif: '', signature: '' }));
+  }
+  function emarger(sid) {
+    const s = (D().rupSeances || []).filter(x => x.id === sid)[0]; if (!s) return;
+    const M = stats(s.up).M;
+    E = { sid, rows: lignesDe(s, M), obs: s.obsRup || '', sigRup: s.sigRup || '' };
+    feuille();
+  }
+  function feuille() {
+    const s = (D().rupSeances || []).filter(x => x.id === E.sid)[0] || {};
+    const r = E.rows, np = r.filter(x => x.statut === 'present').length;
+    A().openModal('Émargement — ' + esc(s.theme || fd(s.date)),
+      '<p><b>' + esc(s.up) + '</b> — ' + esc(fd(s.date)) + ' — ' + esc(s.theme || '') + '<br>Présents : ' + np + ' / ' + r.length + ' (' + fpct(pct(np, r.length)) + ')</p>'
+      + '<div style="overflow:auto"><table class="liste-classe"><thead><tr><th>N°</th><th>Nom et prénoms</th><th>École</th><th>Statut</th><th>Motif</th><th>Signature</th><th></th></tr></thead><tbody>'
+      + r.map((x, i) => '<tr><td>' + (i + 1) + '</td><td>' + esc(x.nom) + '<br><small>' + esc(x.fonction) + '</small></td><td>' + esc(x.ecole) + '</td>'
+        + '<td><select onchange="Rup.majLigne(' + i + ',\'statut\',this.value)">' + Object.keys(STATUTS).map(k => '<option value="' + k + '"' + (k === x.statut ? ' selected' : '') + '>' + STATUTS[k] + '</option>').join('') + '</select></td>'
+        + '<td><input style="width:130px" value="' + esc(x.motif) + '" ' + (x.statut === 'present' ? 'disabled' : '') + ' onchange="Rup.majLigne(' + i + ',\'motif\',this.value,1)"></td>'
+        + '<td>' + (x.signature ? '<img src="' + x.signature + '" alt="Signature" style="height:34px;max-width:110px">' : '') + (x.statut === 'present' ? ' <button class="btn btn-secondary" onclick="Rup.signer(' + i + ')">' + (x.signature ? 'Refaire' : 'Signer') + '</button>' : '') + '</td>'
+        + '<td><button class="btn btn-danger" title="Retirer de la feuille" onclick="Rup.retirer(' + i + ')">×</button></td></tr>').join('')
+      + '</tbody></table></div>'
+      + '<div class="form-row" style="margin-top:8px"><input id="rup-xn" placeholder="Participant à ajouter : nom et prénoms"> <input id="rup-xf" placeholder="Fonction"> <input id="rup-xe" placeholder="École"> <button class="btn btn-secondary" onclick="Rup.ajouter()">+ Ajouter</button></div>'
+      + '<div class="form-group"><label>Observations du RUP</label><textarea id="rup-obsrup" rows="3" onchange="Rup.majObs(this.value)">' + esc(E.obs) + '</textarea></div>'
+      + '<div>Signature du RUP : ' + (E.sigRup ? '<img src="' + E.sigRup + '" alt="Signature du RUP" style="height:40px">' : '<i>non signée</i>') + ' <button class="btn btn-secondary" onclick="Rup.signerRup()">' + (E.sigRup ? 'Refaire' : 'Signer') + '</button></div>'
+      + '<div class="actions" style="margin-top:10px"><button class="btn btn-primary" onclick="Rup.enregistrerFeuille()">Enregistrer</button> <button class="btn btn-secondary" onclick="Rup.imprimerEmargement(\'' + E.sid + '\',true)">\uE008 Imprimer</button> <button class="btn btn-secondary" onclick="closeModal()">Fermer</button></div>');
+  }
+  function majLigne(i, k, v, sansRedessin) {
+    E.rows[i][k] = v;
+    if (k === 'statut' && v !== 'present') E.rows[i].signature = '';
+    if (!sansRedessin) { E.obs = (document.getElementById('rup-obsrup') || {}).value || E.obs; feuille(); }
+  }
+  function majObs(v) { E.obs = v; }
+  function retirer(i) { E.rows.splice(i, 1); feuille(); }
+  function ajouter() {
+    const n = (document.getElementById('rup-xn').value || '').trim(); if (!n) { alert('Indiquez le nom du participant.'); return; }
+    E.obs = (document.getElementById('rup-obsrup') || {}).value || E.obs;
+    E.rows.push({ pid: 'x' + A().uid(), nom: n, fonction: document.getElementById('rup-xf').value, ecole: document.getElementById('rup-xe').value, statut: 'present', motif: '', signature: '' });
+    feuille();
+  }
+  function capturer(nom, actuelle, apres) {
+    if (!global.Pieces || !global.Pieces.capturerSignature) { alert('Signature indisponible : rechargez l’application.'); return; }
+    E.obs = (document.getElementById('rup-obsrup') || {}).value || E.obs;
+    global.Pieces.capturerSignature(nom, actuelle, (img) => { apres(img); feuille(); });
+  }
+  function signer(i) { capturer(E.rows[i].nom, E.rows[i].signature, (img) => { E.rows[i].signature = img; }); }
+  function signerRup() { capturer('RUP — ' + etat.up, E.sigRup, (img) => { E.sigRup = img; }); }
+  function enregistrerFeuille() {
+    const s = (D().rupSeances || []).filter(x => x.id === E.sid)[0]; if (!s) return;
+    E.obs = (document.getElementById('rup-obsrup') || {}).value || E.obs;
+    s.emargement = E.rows.map(x => Object.assign({}, x));
+    s.presents = E.rows.filter(x => x.statut === 'present' && String(x.pid).charAt(0) !== 'x').map(x => x.pid);
+    s.obsRup = E.obs; s.sigRup = E.sigRup;
+    if (E.rows.some(x => x.statut === 'present')) s.executee = true;
+    A().saveData(); A().closeModal(); page();
+  }
+
+  function imprimerEmargement(id, courant) {
+    const s = id ? (D().rupSeances || []).filter(x => x.id === id)[0] : null;
+    const M = stats(etat.up).M;
+    const rows = courant && E && E.sid === id ? E.rows : (s ? lignesDe(s, M) : M.map(m => ({ nom: m.nom, fonction: m.fonction, ecole: m.ecole, statut: '', motif: '', signature: '' })));
+    const vierge = !s;
+    const pres = rows.filter(x => !vierge && x.statut === 'present'), abs = rows.filter(x => !vierge && x.statut && x.statut !== 'present');
+    const obs = s ? (courant && E ? E.obs : s.obsRup) : '', sg = s ? (courant && E ? E.sigRup : s.sigRup) : '';
+    const lignes = (vierge ? rows : pres).map((m, i) => '<tr><td>' + (i + 1) + '</td><td>' + esc(m.nom) + '</td><td>' + esc(m.fonction) + '</td><td>' + esc(m.ecole) + '</td><td style="width:120px;height:30px">' + (m.signature ? '<img src="' + m.signature + '" alt="" style="height:28px;max-width:110px">' : '') + '</td></tr>').join('');
+    const absents = abs.length ? '<h4>Absents</h4><table class="liste-classe"><thead><tr><th>N°</th><th>Nom et prénoms</th><th>École</th><th>Absence</th><th>Motif</th></tr></thead><tbody>'
+      + abs.map((m, i) => '<tr><td>' + (i + 1) + '</td><td>' + esc(m.nom) + '</td><td>' + esc(m.ecole) + '</td><td>' + (m.statut === 'absent_motive' ? 'avec motif' : 'sans motif') + '</td><td>' + esc(m.statut === 'absent_motive' ? m.motif : '') + '</td></tr>').join('') + '</tbody></table>' : '';
+    const nm = rows.filter(x => !String(x.pid || '').startsWith('x')).length;
+    imprimer('Émargement — ' + etat.up,
+      '<h3 style="text-align:center;color:#006633">FEUILLE D’ÉMARGEMENT — UNITÉ PÉDAGOGIQUE « ' + esc(etat.up) + ' »</h3>'
+      + '<p>Année scolaire ' + esc(annee()) + '<br>Date : ' + (s && s.date ? esc(fd(s.date)) : '……………………') + ' &nbsp; Lieu : ' + (s && s.lieu ? esc(s.lieu) : '……………………')
+      + '<br>Thème : ' + (s && s.theme ? esc(s.theme) : '…………………………………………………………')
+      + (vierge ? '' : '<br>Présents : ' + pres.length + ' — absents : ' + abs.length + ' — participation : ' + fpct(pct(pres.filter(x => !String(x.pid).startsWith('x')).length, nm))) + '</p>'
+      + '<h4>' + (vierge ? 'Participants' : 'Présents') + '</h4><table class="liste-classe"><thead><tr><th>N°</th><th>Nom et prénoms</th><th>Fonction</th><th>École de provenance</th><th class="emargement">Signature</th></tr></thead><tbody>' + lignes + '</tbody></table>'
+      + absents
+      + '<h4>Observations du RUP</h4><div style="min-height:50px;border:1px solid #cbd5e1;padding:6px">' + esc(obs || '') + '</div>'
+      + '<p style="margin-top:24px">Le RUP : ' + esc(ficheUP(etat.up).rup || '') + '<br>' + (sg ? '<img src="' + sg + '" alt="Signature du RUP" style="height:50px">' : '') + '</p>');
+  }
+  function imprimerParticipation() {
+    const st = stats(etat.up);
+    imprimer('Participation — ' + etat.up,
+      '<h3 style="text-align:center;color:#006633">BILAN DES ACTIVITÉS DE L’UP « ' + esc(etat.up) + ' » — ' + esc(annee()) + '</h3>'
+      + '<p>Activités prévues : ' + st.prev + ' — exécutées : ' + st.exec + ' — taux d’exécution : ' + fpct(st.tauxExec) + ' — participation moyenne : ' + fpct(st.tauxPart) + '</p>'
+      + '<table class="liste-classe"><thead><tr><th>Date</th><th>Thème</th><th>Exécutée</th><th>Présents</th><th>Participation</th></tr></thead><tbody>'
+      + st.parSeance.map(s => '<tr><td>' + esc(fd(s.date)) + '</td><td>' + esc(s.theme) + '</td><td>' + (s.executee ? 'oui' : 'non') + '</td><td>' + s.nb + ' / ' + st.M.length + '</td><td>' + fpct(s.taux) + '</td></tr>').join('') + '</tbody></table>'
+      + '<h4>Participation de chaque enseignant</h4>' + tableMembres(st.parMembre, true));
+  }
+
+  global.Extra = global.Extra || { pages: {} };
+  global.Extra.pages.rup = page;
+  global.Rup = { page, stats, membres, choisirUP: (n) => { etat.up = n; page(); }, onglet: (o) => { etat.onglet = o; page(); },
+    formSeance, enregistrerSeance, supprimerSeance, imprimerMembres, imprimerEmargement, imprimerParticipation,
+    choisirPer: (v) => { etat.per = v; page(); }, choisirCours: (v) => { etat.cours = v; page(); }, enregistrerSynth: () => { majSynth(false); }, resetSynth: () => { majSynth(true); }, imprimerSynth, calculSynthese, analyseAuto,
+    emarger, majLigne, majObs, retirer, ajouter, signer, signerRup, enregistrerFeuille };
+})(window);
