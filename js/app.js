@@ -87,6 +87,7 @@
      locales, même si elles y sont entrées par une sauvegarde restaurée par
      erreur ou une donnée héritée d'avant cette isolation. */
   if (global.Config.estEcole()) isolerDonneesEcole(true);
+  if (global.PersonnelRentreeEcole) global.PersonnelRentreeEcole.installer({ data, saveData, uid });
 
   if (data.annees.length === 0) {
     data.annees = global.Donnees.anneesInitiales();
@@ -7322,6 +7323,7 @@
     data.ecoles.push(ecole);
     data.ecoles = data.ecoles.filter(e => e.id === ecole.id);
     isolerDonneesEcole(false);
+    if (global.PersonnelRentreeEcole) global.PersonnelRentreeEcole.installer({ data, saveData, uid });
     saveData();
     closeModal();
     appliquerMode();
