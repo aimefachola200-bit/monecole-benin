@@ -88,6 +88,7 @@
      erreur ou une donnée héritée d'avant cette isolation. */
   if (global.Config.estEcole()) isolerDonneesEcole(true);
   if (global.PersonnelRentreeEcole) global.PersonnelRentreeEcole.installer({ data, saveData, uid });
+    if (global.FichesRentree) global.FichesRentree.installer({ data, saveData, uid });
 
   if (data.annees.length === 0) {
     data.annees = global.Donnees.anneesInitiales();
@@ -7324,6 +7325,7 @@
     data.ecoles = data.ecoles.filter(e => e.id === ecole.id);
     isolerDonneesEcole(false);
     if (global.PersonnelRentreeEcole) global.PersonnelRentreeEcole.installer({ data, saveData, uid });
+    if (global.FichesRentree) global.FichesRentree.installer({ data, saveData, uid });
     saveData();
     closeModal();
     appliquerMode();
